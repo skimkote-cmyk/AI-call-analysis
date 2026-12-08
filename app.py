@@ -110,7 +110,7 @@ def openai_client_or_none() -> Optional[OpenAI]:
             base_url="https://routerai.ru/api/v1"
         )
     except Exception:
-        logging.exception("Не удалось создать клиент VseGPT")
+        logging.exception("Не удалось создать клиент RouterAI")
         return None
 
 
@@ -213,7 +213,7 @@ def transcribe_audio_with_openai(
 
     except Exception as e:
         logging.exception(
-            "❌ Ошибка распознавания через VseGPT"
+            "❌ Ошибка распознавания через RouterAI"
         )
 
         raise RuntimeError(
@@ -411,14 +411,14 @@ def run_analysis_task(
 
             if not key:
                 raise RuntimeError(
-                    "ключ не задан в переменных окружения (VSEGPT_API_KEY)"
+                    "Ключ не задан в переменных окружения (ROUTERAI_KEY)"
                 )
 
             client = openai_client_or_none()
 
             if client is None:
                 raise RuntimeError(
-                    "Не удалось создать клиент VseGPT."
+                    "Не удалось создать клиент RouterAI."
                 )
 
             if source_path:
@@ -537,7 +537,7 @@ async def analyze(
             content={
                 "status": "error",
                 "message": (
-                    "ключ не задан в переменных окружения (VSEGPT_API_KEY)"
+                    "Ключ не задан в переменных окружения (ROUTERAI_KEY)"
                 ),
             },
         )
