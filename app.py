@@ -12,20 +12,11 @@ import wave
 from typing import Any, List, Optional
 
 import av
-import imageio_ffmpeg
-import whisper
 
 from fastapi import FastAPI, Request, BackgroundTasks
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from openai import OpenAI
-
-
-# Добавляем FFmpeg из imageio-ffmpeg в PATH.
-# Whisper использует исполняемый файл ffmpeg для загрузки аудио.
-FFMPEG_PATH = imageio_ffmpeg.get_ffmpeg_exe()
-FFMPEG_DIR = os.path.dirname(FFMPEG_PATH)
-os.environ["PATH"] = FFMPEG_DIR + os.pathsep + os.environ.get("PATH", "")
 
 
 logging.basicConfig(
@@ -59,12 +50,9 @@ SUPPORTED_EXT = {
     ".mkv",
 }
 
-# Предварительная загрузка локальной модели Whisper.
-local_whisper_model = whisper.load_model("base")
-
 
 def get_openai_key() -> Optional[str]:
-    return os.environ.get("VSEGPT_API_KEY")
+    return os.environ.get("ROUTERAI_KEY")
 
 
 def normalize_criteria(raw: Any) -> List[str]:
@@ -85,12 +73,12 @@ def normalize_criteria(raw: Any) -> List[str]:
             return []
 
         try:
-            v = json.loads(s)
+            value = json.loads(s)
 
-            if isinstance(v, list):
+            if isinstance(value, list):
                 return [
                     str(x).strip()
-                    for x in v
+                    for x in value
                     if str(x).strip()
                 ]
 
@@ -100,12 +88,14 @@ def normalize_criteria(raw: Any) -> List[str]:
         parts = re.split(r"[\n;]+", s)
 
         return [
-            p.strip()
-            for p in parts
-            if p.strip()
+            part.strip()
+            for part in parts
+            if part.strip()
         ]
 
-    return [str(raw).strip()] if str(raw).strip() else []
+    value = str(raw).strip()
+
+    return [value] if value else []
 
 
 def openai_client_or_none() -> Optional[OpenAI]:
@@ -117,7 +107,7 @@ def openai_client_or_none() -> Optional[OpenAI]:
     try:
         return OpenAI(
             api_key=key,
-            base_url="https://api.vsegpt.ru/v1",
+            base_url="https://routerai.ru/api/v1"
         )
     except Exception:
         logging.exception("Не удалось создать клиент VseGPT")
@@ -131,7 +121,7 @@ def ffmpeg_to_wav(src_path: str, dst_path: str) -> None:
     - частота дискретизации 16000 Гц;
     - PCM signed 16-bit.
 
-    Используется PyAV, без прямого запуска subprocess.
+    Используется PyAV без прямого запуска subprocess.
     """
 
     try:
@@ -163,23 +153,19 @@ def ffmpeg_to_wav(src_path: str, dst_path: str) -> None:
                         )
 
                 for frame in container.decode(audio_stream):
-                    converted_frames = resampler.resample(frame)
-                    write_frames(converted_frames)
+                    converted = resampler.resample(frame)
+                    write_frames(converted)
 
                 write_frames(resampler.resample(None))
 
     except Exception as e:
         logging.exception("Ошибка конвертации аудио")
-
         raise RuntimeError(
-            f"Ошибка конвертации аудио: {str(e)}"
+            f"Не удалось конвертировать аудио: {str(e)}"
         ) from e
 
-    if not os.path.exists(dst_path):
+    if not os.path.exists(dst_path) or os.path.getsize(dst_path) == 0:
         raise RuntimeError("Конвертация не создала WAV-файл.")
-
-    if os.path.getsize(dst_path) == 0:
-        raise RuntimeError("Получен пустой WAV-файл.")
 
 
 def _extract_text_from_transcription(resp: Any) -> str:
@@ -198,24 +184,24 @@ def transcribe_audio_with_openai(
     client: OpenAI,
     wav_path: str,
 ) -> str:
+
     logging.info(
-        "🎧 Начинаем распознавание аудио через локальный Whisper"
+        "🎧 Начинаем распознавание аудио через RouterAI"
     )
 
     try:
-        result = local_whisper_model.transcribe(
-            wav_path,
-            language="ru",
-            task="transcribe",
-            fp16=False,
-            verbose=False,
-        )
+        with open(wav_path, "rb") as audio_file:
+            resp = client.audio.transcriptions.create(
+                model="openai/whisper-large-v3-turbo",
+                file=audio_file,
+                response_format="text",
+            )
 
-        text = (result.get("text") or "").strip()
+        text = _extract_text_from_transcription(resp)
 
         if not text:
             raise RuntimeError(
-                "Whisper завершил распознавание, но вернул пустой текст."
+                "API вернул пустую расшифровку."
             )
 
         logging.info(
@@ -226,7 +212,9 @@ def transcribe_audio_with_openai(
         return text
 
     except Exception as e:
-        logging.exception("❌ Ошибка локального Whisper")
+        logging.exception(
+            "❌ Ошибка распознавания через VseGPT"
+        )
 
         raise RuntimeError(
             f"Ошибка распознавания аудио: {str(e)}"
@@ -237,6 +225,7 @@ def diarize_by_llm(
     client: OpenAI,
     raw_transcript: str,
 ) -> str:
+
     model_candidates = [
         "openai/gpt-4o-mini",
         "openai/gpt-4o",
@@ -246,10 +235,10 @@ def diarize_by_llm(
 
     last_err = None
 
-    for m in model_candidates:
+    for model in model_candidates:
         try:
             resp = client.chat.completions.create(
-                model=m,
+                model=model,
                 temperature=0.0,
                 messages=[
                     {
@@ -285,7 +274,7 @@ def diarize_by_llm(
         last_err,
     )
 
-    sents = [
+    sentences = [
         s.strip()
         for s in re.split(
             r"(?<=[\.\!\?\n])\s+",
@@ -295,11 +284,11 @@ def diarize_by_llm(
     ]
 
     lines = []
-    sp = 1
+    speaker = 1
 
-    for s in sents:
-        lines.append(f"Спикер {sp}: {s}")
-        sp = 2 if sp == 1 else 1
+    for sentence in sentences:
+        lines.append(f"Спикер {speaker}: {sentence}")
+        speaker = 2 if speaker == 1 else 1
 
     return "\n".join(lines).strip()
 
@@ -309,6 +298,7 @@ def analyze_dialogue(
     dialogue_text: str,
     criteria: List[str],
 ) -> str:
+
     model_candidates = [
         "openai/gpt-4o-mini",
         "openai/gpt-4o",
@@ -354,10 +344,10 @@ def analyze_dialogue(
 
     last_err = None
 
-    for m in model_candidates:
+    for model in model_candidates:
         try:
             resp = client.chat.completions.create(
-                model=m,
+                model=model,
                 temperature=0.2,
                 messages=[
                     {
@@ -448,12 +438,16 @@ def run_analysis_task(
                 )
 
                 if not os.path.exists(wav_path):
-                    raise RuntimeError("FFmpeg не создал WAV.")
+                    raise RuntimeError(
+                        "Конвертация не создала WAV."
+                    )
 
                 if os.path.getsize(wav_path) == 0:
-                    raise RuntimeError("Получен пустой WAV.")
+                    raise RuntimeError(
+                        "Получен пустой WAV."
+                    )
 
-                logging.info("🎧 Запуск Whisper")
+                logging.info("🎧 Запуск распознавания")
 
                 raw_transcript = transcribe_audio_with_openai(
                     client,
@@ -462,7 +456,7 @@ def run_analysis_task(
 
                 if not raw_transcript.strip():
                     raise RuntimeError(
-                        "Whisper вернул пустую расшифровку."
+                        "Распознавание вернуло пустую расшифровку."
                     )
 
                 logging.info(
@@ -479,7 +473,9 @@ def run_analysis_task(
                 dialogue_text = (text or "").strip()
 
             if not dialogue_text:
-                raise RuntimeError("Текст диалога пуст.")
+                raise RuntimeError(
+                    "Текст диалога пуст."
+                )
 
             logging.info("🧠 Запуск анализа")
 
@@ -501,10 +497,16 @@ def run_analysis_task(
             message="Анализ завершён",
         )
 
-        logging.info("✅ Задача %s завершена", task_id)
+        logging.info(
+            "✅ Задача %s завершена",
+            task_id,
+        )
 
     except Exception as e:
-        logging.exception("❌ Ошибка задачи %s", task_id)
+        logging.exception(
+            "❌ Ошибка задачи %s",
+            task_id,
+        )
 
         update_task(
             task_id,
@@ -553,8 +555,10 @@ async def analyze(
             data = await request.json()
 
             text = (
-                data.get("text") or ""
-            ).strip() if isinstance(data, dict) else None
+                data.get("text", "").strip()
+                if isinstance(data, dict)
+                else None
+            )
 
             criteria = normalize_criteria(
                 data.get("criteria")
@@ -566,8 +570,10 @@ async def analyze(
             form = await request.form()
 
             text = (
-                form.get("text") or ""
-            ).strip() if form.get("text") else None
+                form.get("text", "").strip()
+                if form.get("text")
+                else None
+            )
 
             criteria = normalize_criteria(
                 form.get("criteria")
@@ -621,7 +627,9 @@ async def analyze(
             file_bytes = await upload.read()
 
             if not file_bytes:
-                raise RuntimeError("Загруженный файл пуст.")
+                raise RuntimeError(
+                    "Загруженный файл пуст."
+                )
 
             temp_dir = tempfile.mkdtemp(
                 prefix=f"call_{task_id}_"
@@ -632,8 +640,8 @@ async def analyze(
                 f"input{ext}",
             )
 
-            with open(source_path, "wb") as f:
-                f.write(file_bytes)
+            with open(source_path, "wb") as file:
+                file.write(file_bytes)
 
             logging.info(
                 "📁 Файл принят: %s, %.2f MB",
@@ -648,7 +656,9 @@ async def analyze(
                     ignore_errors=True,
                 )
 
-            logging.exception("Ошибка сохранения файла")
+            logging.exception(
+                "Ошибка сохранения файла"
+            )
 
             return JSONResponse(
                 status_code=500,
@@ -676,7 +686,10 @@ async def analyze(
         temp_dir,
     )
 
-    logging.info("🆔 Создана задача %s", task_id)
+    logging.info(
+        "🆔 Создана задача %s",
+        task_id,
+    )
 
     return JSONResponse(
         status_code=202,
