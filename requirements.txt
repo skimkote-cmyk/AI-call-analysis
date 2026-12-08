@@ -2,4 +2,7 @@ fastapi>=0.115.0,<1.0.0
 uvicorn[standard]>=0.30.0,<1.0.0
 python-multipart>=0.0.9
 openai>=1.40.0,<3.0.0
-av>=12.0.0
+openai-whisper
+torch
+av
+imageio-ffmpeg
